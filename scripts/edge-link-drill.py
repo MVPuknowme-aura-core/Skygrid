@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 
-ORDER = ("wifi_mesh", "isp", "lorawan", "cellular", "satellite", "bluetooth_mesh")
+ORDER = ("cellular", "wifi_mesh", "isp", "lorawan", "satellite", "bluetooth_mesh")
 SMALL_ONLY = {"lorawan", "bluetooth_mesh"}
 WORKLOADS = {"emergency_telemetry", "full_data"}
 MAX_AGE_SECONDS = 900
