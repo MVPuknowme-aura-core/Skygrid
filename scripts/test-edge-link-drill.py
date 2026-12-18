@@ -29,11 +29,19 @@ class LinkDrillTests(unittest.TestCase):
     def check(self, simulate=False):
         return edge.evaluate(self.policy, self.envelope(), self.key, self.now, simulate)
 
-    def test_preferred_mesh_and_simulated_isp(self):
+    def test_preferred_cellular_and_simulated_mesh(self):
+        self.assertEqual(self.check()["priority"], ["cellular", "wifi_mesh", "isp", "lorawan", "satellite", "bluetooth_mesh"])
+        self.assertEqual(self.check()["selected_transport"], "cellular")
+        self.assertEqual(self.check(True)["selected_transport"], "wifi_mesh")
+
+    def test_degraded_cellular_falls_back_to_mesh(self):
+        self.payload["routes"][3]["delivered"] = 10
         self.assertEqual(self.check()["selected_transport"], "wifi_mesh")
-        self.assertEqual(self.check(True)["selected_transport"], "isp")
+        self.payload["routes"][0]["path_verified"] = False
+        self.assertEqual(self.check()["selected_transport"], "isp")
 
     def test_only_verified_mesh_and_isp_then_lora(self):
+        self.payload["routes"][3]["path_verified"] = False
         self.payload["routes"][0]["mesh_verified"] = False
         self.assertEqual(self.check()["selected_transport"], "isp")
         self.payload["routes"][1]["delivered"] = 10
@@ -42,7 +50,8 @@ class LinkDrillTests(unittest.TestCase):
     def test_lora_cannot_carry_full_data(self):
         self.policy["workload"] = self.payload["workload"] = "full_data"
         self.payload["routes"][0]["delivered"] = self.payload["routes"][1]["delivered"] = 0
-        self.assertEqual(self.check()["selected_transport"], "cellular")
+        self.payload["routes"][3]["path_verified"] = False
+        self.assertEqual(self.check()["selected_transport"], "satellite")
         self.assertEqual(self.check()["routes"][2]["status"], "ineligible")
 
     def test_stale_tampered_or_missing_evidence_hold(self):
@@ -54,6 +63,7 @@ class LinkDrillTests(unittest.TestCase):
         self.assertEqual(self.check()["status"], "hold")
 
     def test_mqtt_is_overlay_and_must_be_verified_if_required(self):
+        self.payload["routes"][3]["path_verified"] = False
         self.policy["routes"][0]["mqtt_required"] = True
         self.assertEqual(self.check()["selected_transport"], "isp")
         self.payload["routes"][0]["mqtt_delivery_verified"] = True
@@ -61,6 +71,7 @@ class LinkDrillTests(unittest.TestCase):
         self.assertNotIn("mqtt", edge.ORDER)
 
     def test_unauthorized_and_malformed_routes_are_not_selected(self):
+        self.payload["routes"][3]["path_verified"] = False
         self.policy["routes"][0]["authorized"] = False
         self.payload["routes"][1]["median_latency_ms"] = 10**1000
         self.assertEqual(self.check()["selected_transport"], "lorawan")
@@ -73,6 +84,7 @@ class LinkDrillTests(unittest.TestCase):
         self.assertEqual(self.check(True)["status"], "hold")
 
     def test_within_tier_delivery_precedes_latency(self):
+        self.payload["routes"][3]["path_verified"] = False
         self.policy["routes"].append({"id": "second_isp", "transport": "isp", "authorized": True})
         self.payload["routes"][0]["path_verified"] = False
         self.payload["routes"][1]["delivered"] = 19
