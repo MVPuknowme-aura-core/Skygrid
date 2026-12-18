@@ -33,3 +33,7 @@ References:
 - AWS ECS stability: https://docs.aws.amazon.com/cli/latest/reference/ecs/wait/services-stable.html
 - Azure App Service query: https://learn.microsoft.com/en-us/cli/azure/webapp#az-webapp-show
 - Azure GitHub OIDC: https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect
+
+## Edge communications
+
+See [the communications failover ladder](edge-link-drill.md) for the separate Wi-Fi mesh, ISP, LoRaWAN, cellular, satellite and Bluetooth mesh readiness check. Cloud readiness does not establish local link readiness.
