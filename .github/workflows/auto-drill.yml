@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       simulate_failure:
-        description: Simulate primary failure only when both provider baselines are healthy
+        description: Simulate best verified edge link failure and healthy cloud primary failure
         required: false
         type: boolean
         default: false
@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/*auto-drill*'
+      - 'scripts/*edge-link-drill*'
       - scripts/build-drill-dashboard.py
       - .github/workflows/auto-drill.yml
   schedule:
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - 'scripts/*auto-drill*'
+      - 'scripts/*edge-link-drill*'
       - scripts/build-drill-dashboard.py
       - .github/workflows/auto-drill.yml
 
@@ -44,6 +46,37 @@ jobs:
       - run: |
           bash -n scripts/auto-drill.sh
           python3 scripts/test-auto-drill.py
+          python3 scripts/test-edge-link-drill.py
+
+  edge-link-drill:
+    name: Evaluate local communication failover ladder
+    needs: validate
+    if: github.repository == 'MVPuknowme-aura-core/Skygrid' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check authorized signed edge delivery observations
+        env:
+          DRILL_EDGE_POLICY: ${{ secrets.DRILL_EDGE_POLICY }}
+          DRILL_EDGE_EVIDENCE: ${{ secrets.DRILL_EDGE_EVIDENCE }}
+          DRILL_EDGE_HMAC_KEY: ${{ secrets.DRILL_EDGE_HMAC_KEY }}
+          SIMULATE_FAILURE: ${{ inputs.simulate_failure && 'true' || 'false' }}
+        run: python3 scripts/edge-link-drill.py
+      - name: Upload sanitized communication readiness evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skygrid-edge-link-readiness
+          path: edge-drill-reports/
+          if-no-files-found: error
 
   provider-drill:
     name: Check provider failover readiness
