@@ -44,7 +44,7 @@ def avg_latency(samples: list[dict]) -> str:
     values = []
     for sample in samples or []:
         try:
-            values.append(float(sample.get("time_total_seconds", 0)))
+            values.append(float(sample.get("time_total_seconds")))
         except (TypeError, ValueError):
             pass
     if not values:
@@ -84,8 +84,8 @@ def build_html(reports: list[dict]) -> str:
     latest_summary = "No reports found yet. Run scripts/auto-drill.sh first."
     if latest:
         latest_summary = (
-            f"Latest drill {html.escape(str(latest.get('drill_id', 'unknown')))} selected "
-            f"{html.escape(str(latest.get('selected_route', 'unknown')))}."
+            f"Latest drill {html.escape(str(latest.get('drill_id', 'unknown')))} recommended "
+            f"{html.escape(str(latest.get('selected_route', 'unknown')))}; readiness: {html.escape(str(latest.get('readiness', 'legacy / unknown')))}."
         )
 
     table_rows = "\n".join(rows) if rows else "<tr><td colspan='9'>No drill reports available.</td></tr>"
@@ -126,19 +126,19 @@ def build_html(reports: list[dict]) -> str:
       <p>{latest_summary}</p>
       <div class="grid">
         <div class="card"><div class="label">Reports</div><div class="value">{len(reports)}</div></div>
-        <div class="card"><div class="label">Latest primary</div><div class="value">{html.escape(str(latest.get('primary_status', 'n/a')))}</div></div>
-        <div class="card"><div class="label">Latest fallback</div><div class="value">{html.escape(str(latest.get('fallback_status', 'n/a')))}</div></div>
+        <div class="card"><div class="label">AWS ECS status</div><div class="value">{html.escape(str(latest.get('primary_status', 'n/a')))}</div></div>
+        <div class="card"><div class="label">Azure App Service status</div><div class="value">{html.escape(str(latest.get('fallback_status', 'n/a')))}</div></div>
         <div class="card"><div class="label">Selected route</div><div class="value">{html.escape(str(latest.get('selected_route', 'n/a')))}</div></div>
         <div class="card"><div class="label">Currency generated</div><div class="value">{html.escape(ledger_value(latest, 'currency_generated', '0.00'))} {html.escape(ledger_value(latest, 'currency', 'USD'))}</div></div>
         <div class="card"><div class="label">Proof level</div><div class="value">{html.escape(ledger_value(latest, 'proof_level', 'telemetry_only'))}</div></div>
       </div>
-      <p>Advisory resilience telemetry only. Authorized endpoints, no secrets, no wallet signing, no third-party network manipulation. Currency generated remains 0.00 until verified by agreement, invoice, or settlement record.</p>
+      <p>Provider control-plane telemetry only, not application health or end-to-end failover. No live traffic switching, deployment, provisioning, or wallet signing. Currency generated remains 0.00 until verified by agreement, invoice, or settlement record.</p>
     </section>
 
     <h2>Recent drill telemetry</h2>
     <table>
       <thead>
-        <tr><th>Started</th><th>Drill ID</th><th>Primary</th><th>Fallback</th><th>Route</th><th>Primary avg</th><th>Fallback avg</th><th>Currency</th><th>Proof</th></tr>
+        <tr><th>Started</th><th>Drill ID</th><th>Primary</th><th>Fallback</th><th>Route</th><th>Primary API avg</th><th>Fallback API avg</th><th>Currency</th><th>Proof</th></tr>
       </thead>
       <tbody>{table_rows}</tbody>
     </table>
