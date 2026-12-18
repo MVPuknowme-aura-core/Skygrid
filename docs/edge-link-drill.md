@@ -2,10 +2,10 @@
 
 Separate local communications from AWS/Azure compute-provider readiness. The default preferred link order is:
 
-1. Authorized Wi-Fi mesh (confirmed mesh path, not merely Wi-Fi association).
-2. ISP links (prefer verified independent physical access paths; multiple ISPs may be listed).
-3. LoRaWAN (small emergency telemetry only).
-4. Cellular (e.g. LTE/5G).
+1. Cellular (e.g. LTE/5G), using authorized verified carrier connections.
+2. Authorized Wi-Fi mesh (confirmed mesh path, not merely Wi-Fi association).
+3. ISP links (prefer verified independent physical access paths; multiple ISPs may be listed).
+4. LoRaWAN (small emergency telemetry only).
 5. Satellite.
 6. Bluetooth mesh, where authorized (small emergency telemetry only).
 
@@ -28,10 +28,10 @@ Example policy (synthetic, no actual devices or network targets):
   "site": "pilot-local",
   "workload": "emergency_telemetry",
   "routes": [
+    {"id":"cell-a","transport":"cellular","authorized":true,"full_data_approved":true},
     {"id":"mesh-a","transport":"wifi_mesh","authorized":true,"mqtt_required":true},
     {"id":"isp-a","transport":"isp","authorized":true,"full_data_approved":true},
-    {"id":"lora-a","transport":"lorawan","authorized":true},
-    {"id":"cell-a","transport":"cellular","authorized":true,"full_data_approved":true}
+    {"id":"lora-a","transport":"lorawan","authorized":true}
   ]
 }
 ```
