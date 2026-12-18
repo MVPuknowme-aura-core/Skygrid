@@ -36,4 +36,4 @@ References:
 
 ## Edge communications
 
-See [the communications failover ladder](edge-link-drill.md) for the separate Wi-Fi mesh, ISP, LoRaWAN, cellular, satellite and Bluetooth mesh readiness check. Cloud readiness does not establish local link readiness.
+See [the communications failover ladder](edge-link-drill.md) for the separate cellular-first, Wi-Fi mesh, ISP, LoRaWAN, satellite and Bluetooth mesh readiness check. Cloud readiness does not establish local link readiness.
