@@ -2,60 +2,130 @@ name: SkyGrid Airtable + AWS Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      deploy_to_beanstalk:
+        description: Deploy the public site to the existing Beanstalk environment after sync
+        required: false
+        type: boolean
+        default: false
   push:
     branches: ["main"]
+    paths:
+      - .github/workflows/airtable-sync.yml
+      - scripts/airtable_sync.py
+      - tests/test_airtable_sync.py
+      - .gitignore
+  pull_request:
+    paths:
+      - .github/workflows/airtable-sync.yml
+      - scripts/airtable_sync.py
+      - tests/test_airtable_sync.py
+      - .gitignore
 
 permissions:
   contents: read
-  id-token: write
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
+  test:
+    name: Airtable sync offline regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+      - name: Test sync failure handling and pagination
+        run: python3 -m unittest discover -s tests -p 'test_airtable_sync.py' -v
+
   sync-and-deploy:
-    runs-on: ubuntu-latest
+    needs: test
+    if: >-
+      github.repository == 'MVPuknowme-aura-core/Skygrid' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: skygrid-airtable-beanstalk-production
+      cancel-in-progress: false
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
 
-      - name: Airtable Sync
+      - name: Airtable sync
+        timeout-minutes: 10
         env:
           AIRTABLE_API_KEY: ${{ secrets.AIRTABLE_API_KEY }}
           AIRTABLE_BASE_ID: ${{ secrets.AIRTABLE_BASE_ID }}
-          AIRTABLE_TABLE: "Table 1"
+          AIRTABLE_TABLE: ${{ vars.AIRTABLE_TABLE || 'tblqpwPkbnNPFx2js' }}
+        run: python3 scripts/airtable_sync.py --output "$RUNNER_TEMP/skygrid-airtable.json"
+
+      - name: Validate deployment configuration
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_beanstalk
+        env:
+          AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || secrets.AWS_ROLE }}
         run: |
-          python3 <<'PY'
-          import json, os, urllib.parse, urllib.request
+          python3 - <<'PY'
+          import os
+          import re
 
-          api_key = os.environ["AIRTABLE_API_KEY"]
-          base_id = os.environ["AIRTABLE_BASE_ID"]
-          table = urllib.parse.quote(os.environ["AIRTABLE_TABLE"], safe="")
-
-          url = f"https://api.airtable.com/v0/{base_id}/{table}"
-
-          req = urllib.request.Request(url)
-          req.add_header("Authorization", f"Bearer {api_key}")
-
-          with urllib.request.urlopen(req) as resp:
-              data = json.load(resp)
-
-          with open('airtable.json', 'w') as f:
-              json.dump(data, f)
-
-          print(len(data.get("records", [])))
+          role = os.environ.get('AWS_DEPLOY_ROLE', '')
+          if not re.fullmatch(r'arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+', role):
+              raise SystemExit('Configure AWS_ROLE_ARN (or legacy AWS_ROLE) as an IAM role ARN in the production environment or repository secrets.')
           PY
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE }}
-          aws-region: us-east-1
+      - name: Package the committed public site
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_beanstalk
+        run: |
+          set -euo pipefail
+          # Only the current Docker application's inputs belong in this bundle.
+          # Git metadata, credentials and the raw Airtable export are excluded.
+          git archive --format=zip --output="$RUNNER_TEMP/skygrid-deploy.zip" HEAD Dockerfile public/
 
-      - name: Deploy to AWS Elastic Beanstalk
-        uses: aws-actions/aws-elasticbeanstalk-deploy@v1
+      - name: Configure AWS credentials
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_beanstalk
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6, Node 24
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN || secrets.AWS_ROLE }}
+          aws-region: us-east-1
+          role-session-name: skygrid-${{ github.run_id }}-${{ github.run_attempt }}
+          unset-current-credentials: true
+          action-timeout-s: 120
+
+      - name: Deploy to the existing AWS Elastic Beanstalk environment
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_beanstalk
+        uses: aws-actions/aws-elasticbeanstalk-deploy@dd5ddd5ba6d4ed614a60db58881028eddb7652cb # v1, Node 24
         with:
           application-name: skygrid
           environment-name: skygrid-env
           aws-region: us-east-1
-          version-label: ${{ github.sha }}
+          deployment-package-path: ${{ runner.temp }}/skygrid-deploy.zip
+          version-label: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          use-existing-application-version-if-available: "false"
+          create-application-if-not-exists: "false"
+          create-environment-if-not-exists: "false"
+          create-s3-bucket-if-not-exists: "false"
           wait-for-deployment: "true"
           wait-for-environment-recovery: "true"
+          deployment-timeout: "300"
+
+      - name: Remove the private export
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/skygrid-airtable.json"
+
+      - name: Sync-only completion
+        if: success() && !(github.event_name == 'workflow_dispatch' && inputs.deploy_to_beanstalk)
+        run: echo 'Airtable sync completed. AWS deployment was not requested.'
+
