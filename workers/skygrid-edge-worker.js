@@ -1,4 +1,3 @@
-const DEFAULT_UPSTREAM = 'https://aura-core-g8m2foy4d-home-e539c0b1.vercel.app';
 const MAX_RETRIES = 3;
 const INITIAL_BACKOFF_MS = 200;
 
@@ -17,30 +16,35 @@ const HOP_BY_HOP_HEADERS = [
 export default {
   async fetch(request, env, ctx) {
     const requestUrl = new URL(request.url);
-    const upstreamBase = env.SKYGRID_UPSTREAM || DEFAULT_UPSTREAM;
+    const upstreamBase = configuredOrigin(env.SKYGRID_UPSTREAM, requestUrl);
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders() });
+    }
+
+    if (!upstreamBase) {
+      return Response.json({
+        status: 'unavailable',
+        service: 'SkyGrid Cloudflare Edge',
+        upstreamConfigured: false,
+      }, { status: 503, headers: securityHeaders() });
+    }
 
     if (requestUrl.pathname === '/health') {
       return Response.json({
         status: 'ok',
         service: 'SkyGrid Cloudflare Edge',
-        upstream: upstreamBase,
+        upstreamConfigured: true,
+        upstreamHealth: 'unverified',
         timestamp: new Date().toISOString(),
       }, {
         headers: securityHeaders(),
       });
     }
 
-    if (request.method === 'OPTIONS') {
-      return new Response(null, {
-        status: 204,
-        headers: corsHeaders(),
-      });
-    }
-
-    const bodyBytes = await readBodyOnce(request);
-    let lastError = null;
-
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    // Do not replay submissions when an upstream connection fails.
+    const attempts = ['GET', 'HEAD'].includes(request.method) ? MAX_RETRIES : 1;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       if (attempt > 1) {
         await sleep(INITIAL_BACKOFF_MS * 2 ** (attempt - 2));
       }
@@ -49,16 +53,16 @@ export default {
         const upstreamResponse = await fetch(buildUpstreamUrl(requestUrl, upstreamBase), {
           method: request.method,
           headers: upstreamRequestHeaders(request, upstreamBase),
-          body: bodyBytes,
+          body: request.body,
           redirect: 'manual',
         });
 
-        if (upstreamResponse.status >= 500 && upstreamResponse.status < 600 && attempt < MAX_RETRIES) {
-          lastError = new Error(`Upstream ${upstreamResponse.status}`);
+        if (upstreamResponse.status >= 500 && upstreamResponse.status < 600 && attempt < attempts) {
+          await upstreamResponse.body?.cancel();
           continue;
         }
 
-        const headers = responseHeaders(upstreamResponse);
+        const headers = responseHeaders(upstreamResponse, request);
         logCookieMetadata(upstreamResponse, env, ctx);
 
         return new Response(upstreamResponse.body, {
@@ -66,23 +70,34 @@ export default {
           statusText: upstreamResponse.statusText,
           headers,
         });
-      } catch (error) {
-        lastError = error;
+      } catch {
+        // The public error response must not include origin details.
       }
     }
 
     return Response.json({
       status: 'degraded',
       service: 'SkyGrid Cloudflare Edge',
-      message: 'Upstream unavailable — serving fallback',
-      error: lastError?.message || 'unknown',
+      message: 'Upstream unavailable',
       timestamp: new Date().toISOString(),
     }, {
       status: 502,
-      headers: fallbackHeaders(),
+      headers: securityHeaders(),
     });
   },
 };
+
+function configuredOrigin(value, requestUrl) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        url.search || url.hash || url.pathname !== '/' ||
+        url.hostname === requestUrl.hostname) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
 
 function buildUpstreamUrl(requestUrl, upstreamBase) {
   const upstream = new URL(upstreamBase);
@@ -99,19 +114,14 @@ function upstreamRequestHeaders(request, upstreamBase) {
 
   for (const header of HOP_BY_HOP_HEADERS) headers.delete(header);
 
-  headers.set('host', upstream.hostname);
+  headers.set('host', upstream.host);
   headers.set('x-skygrid-edge', 'cloudflare-worker');
   headers.set('x-forwarded-host', new URL(request.url).host);
 
   return headers;
 }
 
-async function readBodyOnce(request) {
-  if (request.method === 'GET' || request.method === 'HEAD') return undefined;
-  return await request.arrayBuffer();
-}
-
-function responseHeaders(response) {
+function responseHeaders(response, request) {
   const headers = new Headers(response.headers);
 
   for (const header of HOP_BY_HOP_HEADERS) headers.delete(header);
@@ -120,7 +130,10 @@ function responseHeaders(response) {
   headers.set('x-content-type-options', 'nosniff');
   headers.set('referrer-policy', 'strict-origin-when-cross-origin');
 
-  if (!headers.has('cache-control')) {
+  if (!['GET', 'HEAD'].includes(request.method) || request.headers.has('authorization') ||
+      request.headers.has('cookie') || headers.has('set-cookie')) {
+    headers.set('cache-control', 'private, no-store');
+  } else if (!headers.has('cache-control')) {
     const contentType = headers.get('content-type') || '';
     const cacheValue = contentType.includes('text/html')
       ? 'public, max-age=30'
@@ -147,13 +160,6 @@ function securityHeaders() {
   headers.set('x-skygrid-edge', 'cloudflare-worker');
   headers.set('cache-control', 'no-store');
   headers.set('x-content-type-options', 'nosniff');
-  return headers;
-}
-
-function fallbackHeaders() {
-  const headers = securityHeaders();
-  headers.set('cache-control', 'public, max-age=10');
-  headers.set('content-type', 'application/json');
   return headers;
 }
 

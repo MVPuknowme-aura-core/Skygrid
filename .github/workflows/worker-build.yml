@@ -1,0 +1,44 @@
+name: Cloudflare Worker build
+
+on:
+  pull_request:
+    paths:
+      - 'workers/**'
+      - 'wrangler.jsonc'
+      - 'package*.json'
+      - '.github/workflows/worker-build.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'workers/**'
+      - 'wrangler.jsonc'
+      - 'package*.json'
+      - '.github/workflows/worker-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    name: Test and bundle skygrid without publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - name: Validate the preview bundle
+        run: npx --no-install wrangler versions upload --dry-run
+      - name: Test the failover logic without provider credentials
+        run: |
+          bash -n scripts/auto-drill.sh
+          python3 scripts/test-auto-drill.py
+          python3 scripts/test-edge-link-drill.py

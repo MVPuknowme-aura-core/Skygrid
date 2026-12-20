@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "skygrid",
+  "main": "workers/skygrid-edge-worker.js",
+  "compatibility_date": "2026-12-01",
+  "keep_vars": true,
+  "send_metrics": false,
+  "build": {
+    "command": "node workers/check-target.cjs",
+    "watch_dir": "workers"
+  }
+}
