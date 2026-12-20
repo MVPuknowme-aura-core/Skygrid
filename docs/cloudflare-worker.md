@@ -22,6 +22,11 @@ npx --no-install wrangler versions upload --dry-run
 | Runtime binding | `SKYGRID_UPSTREAM` set to an approved HTTPS origin |
 | Production branch | `main` |
 
+In **Settings → Build**, enter only `npm run build` in **Build command**.
+If the log says `export: {: bad variable name`, the shell is trying to run
+Worker source code. Keep `export default` in the JavaScript entry file.
+Changing the Wrangler config alone cannot clear a saved dashboard command.
+
 The build command checks and bundles the Worker locally. Use Cloudflare's
 separate preview and production steps for authorized releases. Keep origin
 values out of source control, preview logs and build commands. Configure each
