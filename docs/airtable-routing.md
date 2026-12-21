@@ -24,7 +24,7 @@ Configure values in `MVPuknowme-aura-core/Skygrid`, not the separate `MVPuknowme
 | Name | GitHub setting | Value or requirement |
 |---|---|---|
 | `AIRTABLE_API_KEY` | Actions **secret**, or `production` environment secret | Airtable personal access token with `data.records:read` and access to the intended base. The legacy variable name does not mean a legacy API key is supported. |
-| `AIRTABLE_BASE_ID` | Actions **secret**, or `production` environment secret | `appg4cfKNcNqOtOdd` |
+| `AIRTABLE_BASE_ID` | Optional Actions **secret** or **variable**, or corresponding `production` setting | Defaults to documented `appg4cfKNcNqOtOdd`; explicit overrides must match allowlist. Legacy secret takes precedence. |
 | `AIRTABLE_TABLE` | Actions **variable**, or `production` environment variable | Optional; defaults to `tblqpwPkbnNPFx2js`. Use one of the recorded table IDs or names. Do not configure only a secret with this name: the workflow reads `vars.AIRTABLE_TABLE`. |
 | `AWS_ROLE_ARN` | Actions **secret**, or `production` environment secret | IAM role ARN for the explicitly requested Beanstalk deployment. `AWS_ROLE` remains a fallback for existing configuration. |
 
@@ -56,25 +56,30 @@ Output is `{"records": [...]}`. The success message reports how many records wer
 
 ## Test and deployment behavior
 
-- Pull requests run offline regression tests without Airtable or AWS secrets.
-- Relevant pushes to `main` run tests and sync under the `production` environment. They do not invoke AWS deployment.
-- Manual runs default to sync only. To request deployment, select `main` and enable `deploy_to_beanstalk` after verifying the intended AWS account, role, environment, and source package.
-- The deployment steps run only after tests and sync succeed. A failed sync prevents AWS credential configuration and deployment.
+- Pull requests, relevant main pushes, and default manual runs are offline only, without Airtable or AWS credentials.
+- An explicit manual live sync requires the canonical repository, `main`, and `sync_from_airtable=true`. The sync job uses the `production` environment and read-only repository permissions; it has no AWS OIDC token permission.
+- A Beanstalk deployment additionally requires `deploy_to_beanstalk=true` and the exact confirmation phrase `DEPLOY SKYGRID BEANSTALK`; an invalid request fails before either live job starts. This phrase is not an environment approval; administrator-configured protection rules still apply.
+- The separate deployment job requires successful offline tests, gate outputs, and live sync. A failed sync prevents AWS credential configuration and deployment. It independently checks AWS identity and the existing Docker Beanstalk environment before update.
+- The post-deployment check requires the exact version label and Ready/Green environment status. That evidence alone does not verify a production HTTPS origin, ECS image digest, or Helm eligibility.
 - Deployment uses the already existing `skygrid` application and `skygrid-env` environment in `us-east-1`, and the action's existing default Beanstalk S3 bucket. Application, environment, and bucket auto-creation are explicitly disabled. This requires those resources to exist and the assumed role to have the needed permissions.
 - A source package is built from committed `Dockerfile` and `public/` only. It excludes Git metadata, private exports, credentials, and other workspace files. The existing Beanstalk environment must use a compatible Docker platform.
 - The version label includes commit SHA, workflow run ID, and run attempt. Reusing an earlier application version is disabled.
-- The sync/deploy job prevents concurrent runs in its concurrency group and has a job timeout. Action health waits do not prove that external data was consumed by the application.
+- Manual runs are serialized and jobs have timeouts. Action health waits do not prove that external data was consumed by the application.
 
 The existing Dockerfile serves `public/` with nginx. It does not consume `airtable.json`. A future data consumer needs an explicitly approved private storage or API path and a reviewed schema. Moving a full export into the public directory is not an acceptable shortcut. Airtable returns hidden view fields unless an explicit field selection is used; any future publication must deliberately select permitted fields.
 
 This workflow is separate from `.github/workflows/deploy-skygrid.yml` (ECR/ECS). Its guardrails do not change that other workflow's resource-creation behavior.
+
+## Helm / auto-switch integration boundary
+
+The workflow deploys only the existing Elastic Beanstalk target; the separate ECS workflow and Aura-Core Helm advisory status are not equivalent. Do not automatically register the Beanstalk URL or switch traffic on a successful CI run or a Ready/Green health signal. A deployment is only a candidate after an operator verifies the authorized target, cloud identity, deployed revision (or ECS task/image digest), verified HTTPS origin, all required public routes on that same origin, and PNPK authorization/health evidence. Aura-Core's Helm interface remains advisory and fail-closed; no route activation or production network switching is performed by this workflow.
 
 ## Offline validation
 
 Run without credentials or a live Airtable connection:
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_airtable_sync.py' -v
+python3 -m unittest discover -s tests -p 'test_airtable*.py' -v
 ```
 
 For an authorized local sync with environment values already configured:

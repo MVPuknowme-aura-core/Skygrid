@@ -1,90 +1,142 @@
 name: SkyGrid Auto Drill
 
-# Trigger note: Node24 proof run. AWS deploy workflow is path-restricted separately.
 on:
   workflow_dispatch:
     inputs:
-      primary_url:
-        description: Primary URL to probe
-        required: false
-        default: https://skygrid-gs3e.b12sites.com/
-      fallback_url:
-        description: Fallback URL to probe
-        required: false
-        default: https://github.com/MVPuknowme-aura-core/Skygrid
       simulate_failure:
-        description: Force simulated fallback recommendation
+        description: Simulate best verified edge link failure and healthy cloud primary failure
         required: false
-        default: "true"
+        type: boolean
+        default: false
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - scripts/auto-drill.sh
+      - 'scripts/*auto-drill*'
+      - 'scripts/*edge-link-drill*'
       - scripts/build-drill-dashboard.py
       - .github/workflows/auto-drill.yml
   schedule:
-    # Overnight drill cadence: hourly safe advisory probes.
     - cron: "17 * * * *"
   pull_request:
     paths:
-      - scripts/auto-drill.sh
+      - 'scripts/*auto-drill*'
+      - 'scripts/*edge-link-drill*'
       - scripts/build-drill-dashboard.py
       - .github/workflows/auto-drill.yml
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: skygrid-auto-drill-pages
+  group: skygrid-auto-drill-${{ github.ref }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  auto-drill:
-    name: Run safe failover auto drill
+  validate:
+    name: Test read-only provider routing
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-
+    timeout-minutes: 5
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Validate repository boundary
-        run: |
-          set -euo pipefail
-          echo "Canonical Auto Drill repo: MVPuknowme-aura-core/Skygrid"
-          echo "Repository from GitHub context: ${GITHUB_REPOSITORY}"
-          if [ "${GITHUB_REPOSITORY}" != "MVPuknowme-aura-core/Skygrid" ]; then
-            echo "::error title=Wrong auto drill repository::SkyGrid Auto Drill must run from MVPuknowme-aura-core/Skygrid."
-            exit 1
-          fi
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: |
+          bash -n scripts/auto-drill.sh
+          python3 scripts/test-auto-drill.py
+          python3 scripts/test-edge-link-drill.py
 
-      - name: Prepare drill script
-        run: chmod +x scripts/auto-drill.sh
-
-      - name: Run auto drill
+  edge-link-drill:
+    name: Evaluate local communication failover ladder
+    needs: validate
+    if: github.repository == 'MVPuknowme-aura-core/Skygrid' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check authorized signed edge delivery observations
         env:
-          PRIMARY_URL: ${{ github.event.inputs.primary_url || 'https://skygrid-gs3e.b12sites.com/' }}
-          FALLBACK_URL: ${{ github.event.inputs.fallback_url || 'https://github.com/MVPuknowme-aura-core/Skygrid' }}
-          SIMULATE_FAILURE: ${{ github.event.inputs.simulate_failure || 'true' }}
-          SAMPLES: '3'
-          TIMEOUT_SECONDS: '10'
-        run: ./scripts/auto-drill.sh
+          DRILL_EDGE_POLICY: ${{ secrets.DRILL_EDGE_POLICY }}
+          DRILL_EDGE_EVIDENCE: ${{ secrets.DRILL_EDGE_EVIDENCE }}
+          DRILL_EDGE_HMAC_KEY: ${{ secrets.DRILL_EDGE_HMAC_KEY }}
+          SIMULATE_FAILURE: ${{ inputs.simulate_failure && 'true' || 'false' }}
+        run: python3 scripts/edge-link-drill.py
+      - name: Upload sanitized communication readiness evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: skygrid-edge-link-readiness
+          path: edge-drill-reports/
+          if-no-files-found: error
 
-      - name: Build dashboard HTML
+  provider-drill:
+    name: Check provider failover readiness
+    needs: validate
+    if: github.repository == 'MVPuknowme-aura-core/Skygrid' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      pages_artifact: ${{ steps.pages.outcome }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DRILL_AWS_REGION: ${{ vars.DRILL_AWS_REGION || 'us-east-1' }}
+      DRILL_AWS_CLUSTER: ${{ vars.DRILL_AWS_CLUSTER || 'skygrid-cluster' }}
+      DRILL_AWS_SERVICE: ${{ vars.DRILL_AWS_SERVICE || 'skygrid-service' }}
+      DRILL_AZURE_RESOURCE_GROUP: ${{ vars.DRILL_AZURE_RESOURCE_GROUP }}
+      DRILL_AZURE_APP_NAME: ${{ vars.DRILL_AZURE_APP_NAME }}
+      DRILL_AWS_ROLE_ARN: ${{ secrets.DRILL_AWS_ROLE_ARN }}
+      DRILL_AZURE_CLIENT_ID: ${{ secrets.DRILL_AZURE_CLIENT_ID }}
+      DRILL_AZURE_TENANT_ID: ${{ secrets.DRILL_AZURE_TENANT_ID }}
+      DRILL_AZURE_SUBSCRIPTION_ID: ${{ secrets.DRILL_AZURE_SUBSCRIPTION_ID }}
+      AWS_MAX_ATTEMPTS: '1'
+      AWS_PAGER: ''
+      AZURE_CORE_OUTPUT: none
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Authenticate AWS read-only drill identity
+        id: aws
+        if: env.DRILL_AWS_ROLE_ARN != ''
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.DRILL_AWS_ROLE_ARN }}
+          aws-region: ${{ env.DRILL_AWS_REGION }}
+          role-session-name: skygrid-drill-${{ github.run_id }}
+          role-duration-seconds: 900
+      - name: Authenticate Azure read-only drill identity
+        id: azure
+        if: env.DRILL_AZURE_CLIENT_ID != '' && env.DRILL_AZURE_TENANT_ID != '' && env.DRILL_AZURE_SUBSCRIPTION_ID != '' && env.DRILL_AZURE_RESOURCE_GROUP != '' && env.DRILL_AZURE_APP_NAME != ''
+        continue-on-error: true
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.DRILL_AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.DRILL_AZURE_TENANT_ID }}
+          subscription-id: ${{ env.DRILL_AZURE_SUBSCRIPTION_ID }}
+      - name: Run provider drill
+        id: drill
+        env:
+          DRILL_AWS_AUTH: ${{ steps.aws.outcome }}
+          DRILL_AZURE_AUTH: ${{ steps.azure.outcome }}
+          SIMULATE_FAILURE: ${{ inputs.simulate_failure && 'true' || 'false' }}
+        run: bash scripts/auto-drill.sh
+      - name: Build sanitized dashboard
         run: python3 scripts/build-drill-dashboard.py
-
       - name: Upload telemetry artifacts
         uses: actions/upload-artifact@v4
         if: always()
@@ -92,31 +144,40 @@ jobs:
           name: skygrid-auto-drill-reports
           path: |
             drill-reports/
-            public/
+            public/auto-drill.html
+            public/latest-auto-drill.json
           if-no-files-found: warn
+      - name: Upload dashboard for Pages
+        id: pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - name: Enforce verified standby
+        if: steps.drill.outputs.readiness != 'standby_verified_control_plane'
+        run: |
+          echo "::error title=Provider readiness held::Standby or primary evidence is not verified. See telemetry artifact; no live handoff occurred."
+          exit 1
 
+  publish-dashboard:
+    name: Publish dashboard
+    needs: provider-drill
+    if: always() && github.repository == 'MVPuknowme-aura-core/Skygrid' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.provider-drill.outputs.pages_artifact == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
       - name: Configure GitHub Pages
         id: configure-pages
         uses: actions/configure-pages@v5
         continue-on-error: true
         with:
           enablement: false
-
-      - name: Upload Pages artifact
-        if: ${{ steps.configure-pages.outcome == 'success' }}
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: public
-
-      - name: Deploy to GitHub Pages
-        if: ${{ steps.configure-pages.outcome == 'success' }}
-        id: deployment
+      - name: Deploy existing dashboard artifact
+        if: steps.configure-pages.outcome == 'success'
         uses: actions/deploy-pages@v4
-
       - name: Pages setup notice
-        if: ${{ steps.configure-pages.outcome != 'success' }}
-        run: |
-          echo "Auto Drill completed and artifacts were uploaded."
-          echo "GitHub Pages is not enabled for this repo yet, so public dashboard publish was skipped."
-          echo "Enable Pages manually: Settings -> Pages -> Source: GitHub Actions."
-          echo "Then rerun SkyGrid Auto Drill."
+        if: steps.configure-pages.outcome != 'success'
+        run: echo "Pages unavailable; inspect the drill telemetry artifact."
